@@ -1,20 +1,26 @@
 # ZinmeAPP - Flutter + Backend API PRD
 
+> **For:** what the Flutter staff app should do (product behaviour, roles, screens)
+> **Status:** current
+> **Last checked:** against `37b1d82` on 2026-12-01
+
 A mobile-first Flutter app that uses the Zin Mae backend API for a tea /
 milk-tea shop. Staff use it during shop operations to prepare drinks, foods,
-bases, and other items from recipes, and to follow opening, closing, and
-operational SOPs. Admins maintain the content catalog and control which
-Gmail/email accounts can access the shop.
+bases, and other items from recipes, to follow opening, closing, and
+operational SOPs, and to clock in and out. Admins create staff accounts and
+maintain the content catalog.
 
-This PRD is the source of truth for the new Flutter build. It does not depend
-on the existing Kivy codebase or JSON schema.
+This PRD is the source of truth for product behaviour. It does not depend on
+the old Kivy codebase or JSON schema. How the app is built and which endpoints
+it calls is in [ARCHITECTURE-flutter.md](ARCHITECTURE-flutter.md). Things still
+open are in [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md).
 
-Implementation status for the current v1 app: the codebase uses the Zin Mae
-backend API through Dio cookies and Provider/ChangeNotifier controllers. Staff
-catalog browsing, refresh, local settings, local favorites, and local PIN unlock
-are supported. Admin user-access and basic recipe/SOP CRUD are wired to the
-existing backend portal APIs. Rich media management, advanced content editing,
-and final manual E2E signoff remain outside this code-cleanup pass.
+Implementation status: the app uses the Zin Mae backend API through Dio cookies
+and Provider/ChangeNotifier controllers. Staff sign-in, shop selection, catalog
+browsing, attendance, staff profile, local settings, local favorites, and local
+PIN unlock work. Admin user access (feature 011) and basic recipe/SOP
+management use the backend portal APIs. Image upload, recipe variant editing,
+and category rename/reorder/delete are not in the app yet.
 
 ---
 
@@ -24,8 +30,9 @@ and final manual E2E signoff remain outside this code-cleanup pass.
   tablet portrait use.
 - Store all app data in the Zin Mae backend: API auth, PostgreSQL data, and
   backend-managed media storage.
-- Support user registration with Gmail/email accounts.
-- Require admin approval before any registered user can see shop content.
+- Staff accounts are created by admins. There is no self sign-up. A new account
+  gets a one-time password that must be changed at first sign-in.
+- Let staff clock in and out for their shop, with the phone's location.
 - Let each active user set their own personal app PIN for quick unlock on the
   same device.
 - Keep favorites per user.
@@ -49,8 +56,10 @@ and final manual E2E signoff remain outside this code-cleanup pass.
 - No offline mode in v1. If there is no connection, show a no-connection state.
 - No POS integration, order tracking, sales analytics, printing, or PDF export.
 - No web build in v1.
-- No multi-shop UI in v1, though the backend schema and API should allow it
-  later.
+- No shift booking or scheduling in the app (removed in change-set 002).
+
+Staff linked to more than one shop pick the active shop after sign-in. Staff
+with one shop skip that step.
 
 ---
 
@@ -99,31 +108,72 @@ identity is dark red + black + dark surfaces.
 
 ### 4.1 Roles
 
-| Role | Capabilities |
-|------|--------------|
-| `admin` | Full access. Manage users, categories, recipes, SOPs, images, app settings, and content deletes. |
-| `staff` | Browse assigned published content, search, view recipes and SOPs, scale recipe quantities, toggle personal favorites, and manage their own local PIN. |
-| `none` | Registered but not approved. Can only see a no-access screen. Cannot read shop content. |
+Each account has an **account role** (`accountRole`):
 
-There is no guest role. Every user must authenticate first.
+| Account role | Capabilities |
+|--------------|--------------|
+| `admin` | Everything staff can do, plus manage staff accounts (section 4.4) and basic SOP/recipe content and categories. Admin accounts have no shop list. |
+| `staff` | Sign in, pick the active shop, read published content of that shop, search, scale recipe amounts, favorites, clock in/out, own profile, own local PIN. |
 
-### 4.2 - 4.4 Registration, admin bootstrap, access assignment
+A `staff` account is linked to one or more shops, with a **shop role** for each:
+`store_manager`, `assistant_manager`, `cashier`, `kitchen_staff`, `bar_staff`,
+`content_editor` (`lib/core/api/admin_api_models.dart:3`). The backend decides
+what each shop role may do.
 
-The old email-registration and bootstrap-admin flow was moved to
-[docs/archive/2026-06-28-kivy-and-firebase-era.md](docs/archive/2026-06-28-kivy-and-firebase-era.md)
-on 2026-12-01.
+An account is `active` or `suspended`. A suspended account cannot use the app.
+
+There is no guest role and no self sign-up. Every user must sign in first.
+(The old email-registration and bootstrap-admin plan is in
+[docs/archive/2026-06-28-kivy-and-firebase-era.md](docs/archive/2026-06-28-kivy-and-firebase-era.md).)
+
+### 4.2 Sign-in
+
+- Staff sign in with email and password (`POST /staff/login`).
+- If the backend says the password must change (`requiresPasswordChange`), the
+  app shows the change-password screen before anything else. The user types
+  the one-time password and a new one (`POST /staff/change-initial-password`).
+- Then the app loads the user's shops. No shop: a "No shop assigned" screen
+  with a "contact an administrator" message. More than one shop and none saved:
+  a shop selection screen. One shop: straight to the app.
+- The session cookie is kept on the device, so the user stays signed in after
+  restarting the app.
+
+### 4.3 First admin
+
+The app cannot create the first admin. That is done on the backend side. How
+production should do it is an open question in
+[docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md).
+
+### 4.4 Admin user access (feature 011)
+
+Admins open **Settings -> User access**. Since PR #10 (2026-10-24) the screen
+follows the `zin_mae` feature 011 account rules:
+
+- List all staff accounts with their shops and roles. Search by email, role, or
+  status.
+- Create an account: name, email, account role (`staff` or `admin`), and for
+  staff the shops with a shop role each. There is no password field: after
+  saving, the server makes a **one-time password**. The app shows it once in a
+  dialog with a Copy button and never stores it. The user must change it at
+  first sign-in.
+- Give a new one-time password ("New one-time password" key button). The admin
+  confirms first. The server signs that person out on every device.
+- Edit an account: name, email, role, shops. Suspend it: a reason of 5 to 500
+  characters is required. Make it active again: only the status is sent.
+- An admin's own account has no Active / Suspended switch.
+- Delete an account, with a confirmation dialog.
+- Server error messages are shown as they come.
 
 ### 4.5 Personal PIN
 
-Each active user can set their own personal app PIN.
+Each active user has an app PIN on each device.
 
 PIN behavior:
 
-- The PIN is per user and per device.
-- The default first-time PIN is `2222`.
-- After the user's first active login, if no personal PIN exists on the device,
-  the app asks whether they want to change the default PIN now or keep `2222`
-  for now.
+- The PIN is per user and per device, and is exactly 4 digits.
+- The default PIN is `2222`. The app sets it on the first unlock if the user
+  has no PIN on the device. The user can change it in Settings (or reset it to
+  the default). A per-user PIN issued by the server is planned later.
 - It is used for quick unlock when the backend API session is still valid.
 - It does not replace backend authentication.
 - PIN unlock is not login. It cannot create a backend session, refresh expired
@@ -132,11 +182,12 @@ PIN behavior:
   session expires, they must sign in again with email/password.
 - PIN storage should use secure local storage and never be stored in plaintext.
 - Admins cannot see a user's PIN.
-- A user can change or remove their own PIN from Settings.
+- A user can change their PIN, reset it to the default, or turn the PIN lock
+  off in Settings.
 - Manual Lock immediately returns to the PIN screen if a local PIN exists.
 - The app locks when sent to background for more than 30 seconds.
 - The app locks after 15 minutes of inactivity by default.
-- After 5 failed PIN attempts, quick unlock is disabled until the user signs in
+- After 5 failed PIN attempts, the app signs the user out. They must sign in
   again with email/password.
 - Biometric unlock is not in v1. It may be added later as an optional shortcut
   after a user has configured a personal PIN.
@@ -359,30 +410,26 @@ SOP shape:
 
 ### 6.1 Auth and access
 
-- App opens to an auth gate.
-- If not signed in, show login/register screen.
-- User can register with Gmail/email + password.
-- User can sign in with Gmail/email + password.
-- If the signed-in user has no active role, show no-access screen only.
-- If the signed-in user is active staff/admin, show the main app.
+- App opens to a splash screen while it checks the saved session.
+- If not signed in, show the staff login screen (email + password). There is
+  no register screen.
+- If the backend asks for a password change, show the change-password screen
+  first (section 4.2).
+- Then the shop step: "No shop assigned" screen, shop selection, or straight on
+  (section 4.2).
+- If offline at start, show the offline screen.
+- Then the PIN gate (section 4.5), then the main app.
 - Drawer or settings must include Lock and Sign out.
-- Lock uses personal PIN if configured.
-- Sign out clears the local unlocked state.
+- Sign out clears the session on the device and returns to login.
 
-### 6.2 No-access screen
+### 6.2 Blocked screens
 
-Shown after login when the user has no active shop permission.
+- **No shop assigned:** the account is active but has no shop. Tell the user to
+  contact an administrator. No shop content is loaded.
+- **Offline:** no connection. No shop content is shown as current.
 
-Screen content:
-
-- "No access assigned"
-- Signed-in email address
-- Short instruction to ask an admin for access
-- Refresh/check-again button
-- Sign out button
-
-This screen must not read or render shop categories, recipes, SOPs, or
-favorites.
+(The older "no access / pending" screen belongs to the archived registration
+plan and is not used by the app.)
 
 ### 6.3 Home
 
@@ -391,11 +438,9 @@ Home is optimized for staff use.
 Required UI:
 
 - Top app bar with drawer/menu, title, search, and lock.
-- Tabs or segmented control for:
-  - All
-  - Recipes
-  - SOPs
-  - Favorites
+- Attendance card for the active shop (section 6.13).
+- Segmented control for SOPs and Recipes.
+- Bottom navigation: Home, Favorites, Settings.
 - Search by content name, category name, and parameter name.
 - Category sections or filter chips.
 - Recent or frequently used content can be added later, but is not required
@@ -428,7 +473,7 @@ Admin user search must support:
 - email
 - display name
 - role
-- access status
+- status (active / suspended)
 
 For v1, content search can be local in-memory search over the loaded shop
 content. Staff search results must include only `published` content.
@@ -529,6 +574,12 @@ Form actions:
 - Cancel.
 - Delete.
 
+Today in the app (Settings -> Content management): admins list SOPs or
+recipes, create and edit them (name, category, type, status, parameters, steps,
+shops), publish, unpublish, and archive. Not built yet: image upload and a
+Hot/Iced variant editor (existing variants are kept unchanged on save). See
+[docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md).
+
 ### 6.9 Categories CRUD
 
 Admin-only.
@@ -541,13 +592,16 @@ Admin-only.
 - Deleting a category permanently deletes the category, its items, and their
   images. This action must use a strong confirmation dialog.
 
+Today the app can only list and create categories. Rename, icon, reorder and
+delete are not in the app (open item).
+
 ### 6.10 Favorites
 
-- Favorites are per user.
+- Favorites are per user and per active shop.
 - Staff and admins can favorite recipes and SOPs.
 - Favorites are stored by authenticated user id.
-- A user's favorites persist across devices because they are stored in
-  the backend database.
+- Today favorites are saved only on the device (SharedPreferences). They do not
+  follow the user to another device. Whether they should is an open item.
 - If an item is deleted, it should disappear from favorites.
 - Staff favorites show only published items.
 
@@ -555,21 +609,21 @@ Admin-only.
 
 Staff settings:
 
-- Theme mode if supported.
-- Font size.
-- Language.
-- Set/change/remove personal PIN.
+- Profile (section 6.14) and active shop.
+- Theme mode (saved, not applied yet).
+- Primary colour (applied).
+- Font size (applied).
+- Language (saved, not applied yet).
+- PIN: on/off, change, reset to default.
 - Sign out.
 
 Admin settings:
 
 - Everything staff can do.
-- User access management.
-- App content settings.
-- Category/content management shortcuts.
+- User access (section 4.4).
+- Content management (section 6.8).
 
-Settings that affect only the current device use local storage. Settings that
-affect shop behavior use the backend database.
+All settings are saved on the device per user.
 
 ### 6.12 Connectivity
 
@@ -581,9 +635,35 @@ Requirements:
 - Show a clear no-connection screen or blocking banner.
 - Do not promise stale cached content is valid.
 - Writes require connection.
-- Login/register/session/access refresh require connection.
+- Sign-in and session refresh require connection.
 
 Recommended dependency: `connectivity_plus`.
+
+### 6.13 Attendance
+
+Staff clock in and out for the active shop. Built in PRs #3 and #5
+(2026-05-31).
+
+- The Home screen shows an attendance card with the current status for the
+  active shop (`GET /staff/attendance/status`).
+- Clock in / Clock out capture the phone's location with `geolocator`
+  (latitude, longitude, accuracy, time) and send it with the shop id.
+- The backend checks the location against the shop's place and radius and
+  decides the session times. The app shows the backend's answer. If the
+  backend rejects the location, or location permission is off, the app shows
+  that; it never fakes a success.
+- An attendance history screen lists the user's own past sessions with worked
+  time (`GET /staff/attendance/my`, optional date range).
+- No shift booking, "next shift" banner, or lateness note: those were removed
+  with scheduling in change-set 002.
+
+### 6.14 Staff profile
+
+Built in PR #4 (2026-05-31).
+
+- Staff open their profile from Settings (`GET /staff/profile`).
+- They can edit the personal fields the backend allows (`PATCH /staff/profile`).
+  The new name shows in the app right away.
 
 ---
 
@@ -603,23 +683,19 @@ The backend API must enforce access. The client UI is not trusted.
 Rules:
 
 - Signed-out users can only use public auth and health endpoints.
-- Pending users can read only their own basic profile and permission state.
-- Users without active shop permission cannot read categories, items, images,
-  favorites, or app config.
-- Active staff can read categories, app config, published items, and their own
-  favorites.
-- Active staff can write only their own favorites and device-independent user
-  preferences explicitly allowed by the backend.
-- Active admins can manage categories, items, app config, member grants, and
-  members.
-- Only active admins can upload, replace, or delete item images.
-- Disabled users lose all shop data access on their next API request or session
-  refresh.
-- API responses must be filtered by role and access status before data reaches
-  the mobile app.
+- A user who must change their one-time password can do only that first.
+- Users without an active shop link cannot read that shop's SOPs, recipes, or
+  attendance.
+- Active staff can read published SOPs and recipes of their shops, and their own
+  profile and attendance.
+- Active staff can clock in/out only for their own shops.
+- Active admins can manage staff accounts, SOPs, recipes, and categories.
+- Suspended users lose access on their next API request.
+- API responses must be filtered by role and status before data reaches the
+  mobile app.
 
-The app must refresh session and permission state after registration, access
-assignment, role changes, sign-in, and explicit refresh actions.
+The app reloads the session and shop list at start, after sign-in, and after a
+password change.
 
 ---
 
@@ -627,17 +703,18 @@ assignment, role changes, sign-in, and explicit refresh actions.
 
 | Area | Purpose |
 |------|---------|
-| Auth | Register, sign in, sign out, refresh/check session, and return the current authenticated user. |
-| Profile | Create profile records after registration and expose current profile data. |
-| Access | Check bootstrap admin emails, apply member grants, assign roles, disable users, and return current shop permission. |
-| Categories | List categories for active users and manage categories for admins. |
-| Items | List published items for staff, list draft/published items for admins, and create/update/delete content for admins. |
-| Favorites | Read and update the authenticated user's favorite item ids. |
-| Media | Accept admin image uploads and return stable image URLs for mobile rendering. |
-| Search | Support local in-memory search in v1; backend search can be added when content volume requires it. |
-| Cleanup | Delete related items and media when an admin deletes a category or item. |
+| Auth | Staff sign in, first-time password change, current user (`/staff/me`). |
+| Shops | The user's shops (`/staff/me/shops`); all shops for admins (`/portal/shops`). |
+| Content | Published SOPs and recipes per shop for staff; list/create/edit/publish/archive for admins. |
+| Categories | List and create categories for admins. |
+| Attendance | Status, clock in/out with location check, own history. |
+| Profile | Read and edit the user's own profile. |
+| Staff accounts | Admin create, edit, suspend, delete, and one-time passwords (feature 011). |
 
-No shared staff PIN verification endpoint is needed in this version.
+The full endpoint list is in
+[ARCHITECTURE-flutter.md](ARCHITECTURE-flutter.md#4-endpoints-the-app-calls).
+Favorites, settings and the PIN stay on the device; there is no server
+endpoint for them.
 
 ---
 
@@ -654,80 +731,29 @@ No shared staff PIN verification endpoint is needed in this version.
 - HTTP API client: Dio with persisted backend cookies.
 - State management: Provider and ChangeNotifier.
 - Routing: Material routes plus a main shell for Home/Favorites/Settings.
-
-  > **Scheduling removed from mobile (change-set 002 — done).** The Schedule
-  > tab and all booking-related screens (browse open shifts, book a shift, my
-  > shifts, cancel booking, schedule alerts) have been removed from the
-  > Flutter app. The `next-shift` widget on any home/attendance card was also
-  > removed. Shift-session selection moves to the web recruitment
-  > flow: applicants choose available shift sessions during registration Step 3
-  > (see `zin_mae` change-set 002). The mobile app's scope remains SOP browsing,
-  > recipe browsing, attendance (clock-in/clock-out), favorites, and settings.
-  > The backend `/staff/scheduling/*` staff self-booking endpoints are removed
-  > too (change-set 002); the portal operational scheduling endpoints remain.
-- Models: `freezed` + `json_serializable`, or hand-written serializers if the
-  project wants less generated code.
-- Local device settings: `shared_preferences`.
-- Secure local PIN storage: `flutter_secure_storage`.
-- Secure API session storage: `flutter_secure_storage` if the mobile auth flow
-  uses bearer/session tokens instead of platform-managed cookies.
+- Models: hand-written serializers (no code generation).
+- Session cookie: `cookie_jar` + `dio_cookie_manager`, saved in the app folder
+  (`path_provider`).
+- Local device settings and favorites: `shared_preferences`.
+- Secure local storage (session data, PIN check value): `flutter_secure_storage`;
+  PIN hash with `crypto`.
+- Location for attendance: `geolocator`.
 - Connectivity state: `connectivity_plus`.
-- Lints: `flutter_lints`.
+- Lints: `flutter_lints`. Test mocks: `mocktail`.
 
-Do not migrate to Riverpod or go_router in the current backend API pass.
+Scheduling (shift booking, schedule alerts, next-shift banner) was removed from
+the app in change-set 002; shift-session choice moved to the web recruitment
+flow in `zin_mae`.
+
+Do not migrate to Riverpod or go_router.
 
 ---
 
 ## 11. Client architecture
 
-```text
-lib/
-  main.dart
-  app.dart
-  theme/
-    app_colors.dart
-    app_theme.dart
-  l10n/
-  core/
-    api/
-      api_client.dart
-      api_error.dart
-    auth/
-      auth_controller.dart
-      auth_repository.dart
-      access_controller.dart
-      pin_lock_service.dart
-    repositories/
-      category_repository.dart
-      item_repository.dart
-      favorites_repository.dart
-      member_repository.dart
-    models/
-      category.dart
-      content_item.dart
-      parameter.dart
-      recipe_variant.dart
-      member.dart
-  features/
-    auth/
-    no_access/
-    home/
-    category/
-    item_detail/
-    item_form/
-    favorites/
-    settings/
-    admin_users/
-  widgets/
-```
-
-Rules:
-
-- Screens do not call the backend API directly.
-- Screens use providers/controllers.
-- Repositories are the only client layer that knows backend API paths.
-- Models own serialization and validation.
-- UI reads `contentType` and never infers item type from populated fields.
+The folder tree and layer rules are kept in one place:
+[AGENTS.md](AGENTS.md#4-architecture). The client parts and endpoints are in
+[ARCHITECTURE-flutter.md](ARCHITECTURE-flutter.md).
 
 ---
 
@@ -738,34 +764,35 @@ Minimum tests:
 - Unit tests for content item serializers.
 - Unit tests for recipe and SOP validation.
 - Unit tests for amount scaling.
-- Unit tests for normalized email keys.
 - Unit tests for draft/published visibility rules in repositories.
 - Unit tests for search matching.
-- Widget tests for login/register/no-access flows.
+- Unit tests for the staff session (login, password change, shop selection).
+- Unit tests for attendance flow and location handling.
+- Unit tests for PIN credential store and preferences.
 - Widget tests for recipe detail base/variant behavior.
 - Widget tests for recipe type and SOP type filtering.
 - Widget tests for SOP detail behavior.
 - Widget tests for admin content form validation.
-- Backend integration and authorization tests:
-  - no permission cannot read shop data
-  - staff cannot write items/categories
-  - staff can write own favorites
-  - admin can manage users/content
-  - disabled user loses access
+- Widget tests for admin user access (one-time password dialog, suspend
+  reason).
+
+Backend authorization tests (who may read or write what) live in the `zin_mae`
+repo, not here.
 
 ---
 
 ## 13. Acceptance criteria for v1
 
-- A new user can register with Gmail/email and password.
-- A registered user without permission sees only the no-access screen.
-- A hard-coded bootstrap admin email can become admin for the prototype.
-- An admin can grant staff access to a Gmail/email account.
+- An admin can create a staff account and see its one-time password once.
+- The new staff user signs in with it and must set a new password first.
+- A staff user with no shop sees only the "No shop assigned" screen.
+- A staff user with more than one shop picks the active shop.
 - A staff user with access can sign in and see shop content.
-- A user can set, change, and remove their own personal PIN.
-- First active login uses default PIN `2222` and asks whether to change it.
-- After 5 failed PIN attempts, quick unlock requires email/password sign-in.
-- Favorites are stored per user and persist across devices.
+- A staff user can clock in inside the shop radius, clock out, and see the
+  session in history.
+- A user can change their PIN, reset it to `2222`, or turn the PIN lock off.
+- After 5 failed PIN attempts, the user is signed out.
+- Favorites are stored per user and shop on the device.
 - An admin can create a category.
 - An admin can create a draft drink recipe with different Hot and Cold
   parameters and steps.
@@ -785,6 +812,7 @@ Minimum tests:
 - If there is no connection, the app shows a no-connection state.
 - The app uses the current dark red / black / dark surface color identity while
   presenting a modern Flutter UI.
+
 ---
 
 ## 14. Open questions

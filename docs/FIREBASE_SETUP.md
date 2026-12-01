@@ -1,5 +1,12 @@
 # Firebase Setup Historical Placeholder
 
+> **For:** the old plan for adding Firebase; history only
+> **Status:** archived
+> **Last checked:** against `37b1d82` on 2026-12-01
+
+The app uses no Firebase: there is no Firebase package in `pubspec.yaml`. This file is history, not
+guidance. The current guide is [AGENTS.md](../AGENTS.md).
+
 Firebase is intentionally not wired into the current v1 app. The active stack is
 Zin Mae backend API + Dio cookies + Provider/ChangeNotifier. Use this file only
 as historical planning context if a future Firebase migration is explicitly

@@ -1,5 +1,12 @@
 # Existing SOP Structure
 
+> **For:** the SOP data shape the Flutter app used in May 2026, written to help design the backend tables
+> **Status:** archived
+> **Last checked:** against `37b1d82` on 2026-12-01
+
+Kept as history; not guidance. The backend now lives in the `zin_mae` repo, and the payloads the app
+reads today are in [ARCHITECTURE-flutter.md](../../ARCHITECTURE-flutter.md).
+
 This document captures the SOP shape currently used by the Flutter app so the
 backend schema and API can store the same data in the database instead of
 keeping it only in local mock objects.

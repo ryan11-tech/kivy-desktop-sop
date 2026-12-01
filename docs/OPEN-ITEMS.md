@@ -26,4 +26,4 @@ done, delete its row and say where it was fixed in the commit message.
 | The constitution still points at `docs/CODE_CONVENTIONS.md`, `docs/AI_CODING_RULES.md` and `docs/FIREBASE_SETUP.md`. These now point to `AGENTS.md` / are history. Amend the constitution (with a version bump) when it is next opened. | 2026-12-01 | `.specify/memory/constitution.md:68`, `:88` | owner |
 | The Spec Kit agent-context tool writes its managed section into `CLAUDE.md`, which is now only a pointer. Point it at `AGENTS.md` instead? | 2026-12-01 | `.specify/extensions/agent-context/agent-context-config.yml:1` | owner |
 | `legacy/kivy_desktop_sop/.claude/settings.local.json` is tracked in git. Local settings files are usually not committed. Untrack it? | 2026-12-01 | `git ls-files legacy` @37b1d82 | owner |
-| The app's `MaterialApp` title is `Kitchen Guide`, while the login screen uses the ZINMÉ brand (PR #9). Pick one name. | 2026-12-01 | `lib/app.dart:84` | owner |
+| The app's `MaterialApp` title is `Kitchen Guide`, while the login screen uses the ZINMÉ brand (PR #9). Pick one name. | 2026-12-01 | `lib/app.dart:85` | owner |
