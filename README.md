@@ -1,43 +1,14 @@
-# Tea SOP
+# ZinmeApp
 
-> **This repo is now the Flutter `ZinmeApp` staff app — see the [ZinmeAPP](#zinmeapp) section below.**
-> The Kivy content here is legacy reference; the live Kivy code lives under `legacy/kivy_desktop_sop/`.
+> **For:** a short start page for the Flutter staff app
+> **Status:** current
+> **Last checked:** against `37b1d82` on 2026-12-01
 
-Kivy desktop app for tea / milk-tea Standard Operating Procedure cards. Phone-shape window, single-user kiosk style.
+Flutter staff app for the Zin Mae tea shop (Android and iOS). Staff sign in, pick their shop, read
+published SOPs and recipes, clock in and out, and keep favorites. Admins also manage staff accounts and
+basic content. The backend is the Zin Mae API (`zin_mae` repo).
 
-## Run
-
-```
-pip install kivy
-python main.py
-```
-
-Default PIN: `2222` (staff) / `1234` (admin).
-
-## Project guide
-
-See [CLAUDE.md](CLAUDE.md) for architecture, schema, conventions, and known debt.
-
-# ZinmeAPP
-
-Flutter starter for the Zinme tea recipe and SOP app.
-
-This repository is now a Flutter app. The old Kivy implementation is preserved
-under `legacy/kivy_desktop_sop/` for reference only.
-
-## Current State
-
-- Flutter 3.41.6 / Dart 3.11.4 target.
-- Android and iOS project shells are generated.
-- Staff authentication uses the Zin Mae backend API with persisted Better Auth
-  cookies.
-- Staff can load assigned shops, choose an active shop, browse published SOPs
-  and recipes from the backend, refresh catalogs, use favorites, configure local
-  settings, and unlock with a per-user device PIN.
-- Admin users can manage staff access and basic recipe/SOP content through the
-  backend portal APIs.
-- Bundled mock SOP/recipe data is only a development fallback when explicitly
-  enabled with `--dart-define`.
+The old Kivy desktop app is frozen under `legacy/kivy_desktop_sop/` and is not developed any more.
 
 ## Run
 
@@ -46,7 +17,10 @@ flutter pub get
 flutter run
 ```
 
-## Verify
+To use another backend: `flutter run --dart-define=ZINME_API_BASE=<url>/api`. All settings are listed
+in [AGENTS.md](AGENTS.md#2-commands).
+
+## Check before a commit
 
 ```sh
 dart format .
@@ -54,35 +28,13 @@ flutter analyze
 flutter test
 ```
 
-## Product Docs
+## Docs
 
-- [PRD-flutter.md](PRD-flutter.md)
-- [ARCHITECTURE-flutter.md](ARCHITECTURE-flutter.md)
-- [docs/CODE_CONVENTIONS.md](docs/CODE_CONVENTIONS.md)
-- [docs/AI_CODING_RULES.md](docs/AI_CODING_RULES.md)
-- [docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md)
-
-## Architecture
-
-```text
-lib/
-  main.dart
-  app.dart
-  theme/
-  core/
-    auth/
-    api/
-    firestore/
-    models/
-    recipes/
-    sops/
-    staff/
-    search/
-  features/
-  widgets/
-```
-
-Screens and widgets must not create HTTP clients directly. Keep backend access
-behind repositories or `StaffApiClient`, keep app state in
-controllers/providers, and keep model serialization and validation in
-`core/models`.
+- [AGENTS.md](AGENTS.md) - the main guide: commands, architecture rules, folder tree, testing,
+  conventions. Start here.
+- [ARCHITECTURE-flutter.md](ARCHITECTURE-flutter.md) - client architecture and the endpoints the app
+  calls.
+- [PRD-flutter.md](PRD-flutter.md) - product behaviour.
+- [docs/README.md](docs/README.md) - index of all docs.
+- [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md) - what is still open.
+- [specs/README.md](specs/README.md) - feature specs.

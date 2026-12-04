@@ -1,398 +1,225 @@
-# ZinmeAPP - Flutter + Zin Mae Backend API Architecture
+# ZinmeApp - Flutter Client Architecture
 
-Companion to [PRD-flutter.md](./PRD-flutter.md).
+> **For:** how the Flutter app is built today and every backend endpoint it calls
+> **Status:** current
+> **Last checked:** against `37b1d82` on 2026-12-01
 
-Current v1 implementation stack:
-
-- Flutter Material app.
-- Zin Mae backend API for auth, staff session refresh, shops, SOPs, and
-  recipes, and admin CRUD.
-- Dio with cookie persistence for backend API sessions.
-- Provider / ChangeNotifier for app state.
-- SharedPreferences for local user preferences and local favorites.
-- FlutterSecureStorage for per-user/device PIN verifiers.
-
-- No offline mode in v1.
-
-Firebase, Riverpod, and go_router notes in older documents are historical or
-future-only. Do not migrate to them in this pass.
+Companion to [PRD-flutter.md](PRD-flutter.md). The layer rules and folder tree are in
+[AGENTS.md](AGENTS.md#4-architecture); this file does not repeat them. Older sections (the removed
+scheduling feature and the planned Firebase design) are in
+[docs/archive/2026-06-28-kivy-and-firebase-era.md](docs/archive/2026-06-28-kivy-and-firebase-era.md).
 
 ---
 
-## 1. High-level system
+## 1. System overview
 
 ```mermaid
 flowchart LR
-    subgraph Devices["Shop devices"]
-        Staff["Staff app - Flutter"]
-    end
-
-    subgraph App["Flutter app"]
-        UI["Screens"]
+    subgraph App["Flutter app (shop devices)"]
+        UI["Screens - lib/features"]
         State["Provider / ChangeNotifier controllers"]
         Repo["Repositories"]
-        Dio["Dio API client + cookie store"]
+        Client["StaffApiClient (Dio + cookie jar)"]
     end
 
-    subgraph Backend["Zin Mae backend"]
-        Auth["Better Auth session endpoints"]
-        API["Staff, shop, recipe, and SOP APIs"]
-        DB["Backend database"]
+    subgraph Backend["Zin Mae API (zin_mae repo)"]
+        Auth["Better Auth session"]
+        Staff["/api/staff/*"]
+        Portal["/api/portal/*"]
+        DB["PostgreSQL"]
     end
-
-    Staff --> UI
-    UI --> State
-    State --> Repo
-    Repo --> Dio
-    Dio --> Auth
-    Dio --> API
-    API --> DB
-```
-
-The Flutter app is staff-facing by default. Admin accounts can also manage
-staff access and basic recipe/SOP content through the same backend portal APIs.
-Server-side backend permissions determine which shops and content can be read or
-mutated.
-
----
-
-## 2. Client layers
-
-```mermaid
-flowchart TB
-    UI["Screens and widgets"]
-    State["Provider / ChangeNotifier controllers"]
-    Repo["Repositories"]
-    Models["Typed models and serializers"]
-    API["Dio StaffApiClient"]
-    Backend["Zin Mae backend API"]
 
     UI --> State
     State --> Repo
-    Repo --> Models
-    Repo --> API
-    API --> Backend
+    Repo --> Client
+    Client --> Auth
+    Client --> Staff
+    Client --> Portal
+    Staff --> DB
+    Portal --> DB
 ```
 
-Rule: screens never call Dio or backend APIs directly. They consume typed
-models and state from repositories/controllers, or use the shared
-`StaffApiClient` for admin portal operations.
-
-```text
-lib/
-  main.dart
-  app.dart
-  theme/
-  l10n/
-  core/
-    auth/
-    firestore/
-    models/
-  features/
-    auth/
-    no_access/
-    home/
-    category/
-    item_detail/
-    item_form/
-    favorites/
-    settings/
-    admin_users/
-  widgets/
-```
+The backend decides every permission. The app only hides things for a cleaner screen.
 
 ---
 
-## 2a. Scheduling / booking architecture (historical — removed in change-set 002)
+## 2. Client parts
 
-> **Scheduling removed from mobile (change-set 002 — done).**
-> The layers described below used to exist in the codebase and were deleted in
-> recruitment scheduling redesign change-set 002. Shift booking was replaced by
-> applicant session-template selection during the careers registration flow (web
-> only). The Flutter app keeps SOP content, attendance (clock in/out), and all
-> other tabs. Do NOT implement new work against these layers; this section is
-> retained only as a record of what was removed.
+How `lib/main.dart` wires the app:
 
-### What existed (pre-removal, as-built)
+| Part | Class | What it does |
+|------|-------|--------------|
+| Cookie store | `CookieStore` (`lib/core/api/cookie_store.dart`) | `PersistCookieJar` in the app documents folder (`path_provider`). Keeps the Better Auth session cookie after a restart. |
+| API client | `StaffApiClient` (`lib/core/api/staff_api_client.dart`) | One Dio client. Base URL from `ZINME_API_BASE`. Timeouts 10 s connect, 15 s send/receive. Turns every non-2xx answer into a typed error from `api_exceptions.dart` (`NetworkException`, `UnauthorizedException`, `ClientApiException`, `ServerApiException`). |
+| Session | `StaffSessionController` + `SecureSessionStore` (`lib/core/staff/`) | Start-up, login, password change, shop list, active shop. Caches the user and shop list in `flutter_secure_storage`. |
+| SOPs / recipes | `FallbackSopRepository(RemoteSopRepository)`, `FallbackRecipeRepository(RemoteRecipeRepository)` | Load published content for the active shop. Fall back to bundled mock data only when `ZINME_USE_MOCK_SOPS` / `ZINME_USE_MOCK_RECIPES` is `true`. |
+| Attendance | `RemoteAttendanceRepository`, `AttendanceController`, location service (`lib/core/attendance/`) | Status, clock in/out with location, history. |
+| Favorites | `SharedPreferencesFavoritesRepository` (`lib/core/firestore/favorites_repository.dart`) | Favorite item ids per user and shop, on the device only. |
+| Preferences | `UserPreferencesController` (`lib/core/preferences/`) | Theme mode, primary colour, font size, language, PIN on/off, in SharedPreferences. |
+| PIN | `SecurePinCredentialStore`, `PinLockService` (`lib/core/auth/`) | Salted PIN check value and failed-attempt count per user, in secure storage. |
+| Provider tree | `ZinmeApp` (`lib/app.dart`) | Gives all of the above to the screens. Rebuilds `MaterialApp` when preferences change. |
 
-The Flutter app previously included a full self-service shift-booking feature
-backed by seven `/api/staff/scheduling/*` endpoints:
-
-| StaffApiClient call | Endpoint |
-|---|---|
-| `listOpenSlots` | `GET /staff/scheduling/shift-slots` |
-| `getSlot` | `GET /staff/scheduling/shift-slots/:id` |
-| `createBooking` | `POST /staff/scheduling/bookings` |
-| `listMyBookings` | `GET /staff/scheduling/bookings/my` |
-| `cancelBooking` | `DELETE /staff/scheduling/bookings/:id` |
-| `listScheduleAlerts` | `GET /staff/scheduling/alerts` |
-| `markAlertRead` | `POST /staff/scheduling/alerts/:id/read` |
-
-The client architecture for this feature spans:
-
-- `lib/features/schedule/` — Schedule tab screen, booking detail screens, and
-  the AlertsScreen (schedule-change notifications).
-- `lib/core/booking/` — `BookingRepository` (abstract + `RemoteBookingRepository`
-  implementation), `BookingController` (ChangeNotifier), and `booking_models.dart`
-  (`OpenSlot`, `MyBooking`, `ScheduleAlert`).
-- `lib/features/home/home_screen.dart` — Schedule nav-tab wire-up, `BookingController`
-  instantiation, the alerts-bell `AppBar` action, and the `_nextShift` /
-  `_todayShiftStart` computed getters that feed the `AttendanceCard`.
-- `lib/features/home/attendance_card.dart` — `nextShift` parameter (displays
-  the staff member's nearest upcoming booked shift) and `_latenessNote` /
-  `_nextShiftRow` widgets (lateness relative to `todayShiftStart`).
-- `app.dart` — `BookingRepository` DI registration in the Provider tree.
-- `test/features/schedule/` — widget and unit tests for the schedule feature.
-
-### What was removed (change-set 002)
-
-The following files and layers were deleted:
-
-- `lib/features/schedule/` (entire directory — Schedule tab, booking screens,
-  AlertsScreen).
-- `lib/core/booking/` (entire directory — `BookingRepository`, `BookingController`,
-  `booking_models.dart`).
-- The 7 `/staff/scheduling/*` `StaffApiClient` call methods.
-- `BookingRepository` DI registration in `app.dart`.
-- `AttendanceCard` `nextShift` parameter, `_nextShiftRow()` widget, and
-  `_latenessNote()` widget (booking tie-ins only; clock-in/out core is kept).
-- Schedule-tab nav entry and `BookingController` lifecycle in `home_screen.dart`.
-- `test/features/schedule/` booking tests.
-
-The backend `/api/staff/scheduling/*` staff self-booking routes + handlers and the
-`schedule.book` permission are removed too (change-set 002); the portal operational
-scheduling endpoints remain server-side.
+Admin screens (`admin_users`, `item_form`) read `StaffApiClient` from Provider and call the `/portal/*`
+methods directly. Staff screens go through repositories and controllers.
 
 ---
 
-## 3. Historical Firebase target, not current v1
-
-The remaining Firebase-oriented flow is retained as historical planning context
-only. Current implementation uses the Zin Mae backend API stack described
-above.
-
-### Registration and access flow
+## 3. Sign-in and session
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as User
-    participant A as Flutter app
-    participant Auth as Firebase Auth
-    participant CF as Cloud Functions
-    participant FS as Firestore
+    participant U as Staff
+    participant A as App
+    participant API as Zin Mae API
 
-    U->>A: Register with Gmail/email + password
-    A->>Auth: createUserWithEmailAndPassword
-    Auth-->>CF: onAuthUserCreate trigger
-    CF->>FS: create /users/{uid}
-    CF->>FS: check bootstrap admin list and memberGrants
-    alt email is bootstrap admin
-        CF->>FS: create shops/{shopId}/members/{uid} role=admin active
-        CF->>Auth: set custom claims admin
-    else email has active grant
-        CF->>FS: create shops/{shopId}/members/{uid} granted role active
-        CF->>Auth: set custom claims role
-    else no grant
-        CF->>FS: create pending profile only
-        CF->>Auth: set claims role=none pending
+    A->>A: bootstrap() - online check
+    alt offline
+        A->>U: Offline screen
     end
-    A->>Auth: force refresh token
-    alt active role
-        A->>U: Main app
-    else no permission
-        A->>U: No access screen
+    U->>A: email + password
+    A->>API: POST /staff/login
+    API-->>A: session cookie + requiresPasswordChange
+    A->>API: GET /staff/me
+    alt requiresPasswordChange
+        A->>U: Change password screen
+        U->>A: one-time password + new password
+        A->>API: POST /staff/change-initial-password
     end
+    A->>API: GET /staff/me/shops
+    alt no shops
+        A->>U: No shop assigned screen
+    else more than one shop and none saved
+        A->>U: Shop selection
+    end
+    A->>U: PIN gate, then the home shell
 ```
 
-No shop content is read until the refreshed token has an active `staff` or
-`admin` claim for the configured shop.
+- There is no self sign-up. Admins create accounts (section 4, `/portal/staff`) and give a one-time
+  password.
+- The screen shown at each step comes from `StaffSessionStatus`
+  (`lib/core/staff/staff_session_state.dart`) and `StaffAuthRouter`
+  (`lib/features/staff_auth/staff_auth_router.dart`).
+- Sign out clears the cookie jar and the secure session store on the device. It does not call the
+  server (see [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md)).
+- The signed-in user is an admin when `accountRole == 'admin'` (`lib/core/staff/staff_user.dart:67`).
 
 ---
 
-## 4. Admin grants access by Gmail/email
+## 4. Endpoints the app calls
+
+All paths are relative to `ZINME_API_BASE` (default `https://zinmeteahouse.com/api`). Line numbers are
+in `lib/core/api/staff_api_client.dart` at `37b1d82`.
+
+Staff endpoints:
+
+| Method | Path | `StaffApiClient` method | Line |
+|--------|------|-------------------------|------|
+| POST | `/staff/login` | `login` | 66 |
+| POST | `/staff/change-initial-password` | `changeInitialPassword` | 88 |
+| GET | `/staff/me` | `me` | 98 |
+| GET | `/staff/me/shops` | `myShops` | 105 |
+| GET | `/staff/profile` | `getStaffProfile` | 118 |
+| PATCH | `/staff/profile` | `updateStaffProfile` | 127 |
+| GET | `/staff/shops/:shopId/sops` | `listShopSops` | 140 |
+| GET | `/staff/shops/:shopId/recipes` | `listShopRecipes` | 156 |
+| GET | `/staff/attendance/status?shopId=` | `getAttendanceStatus` | 170 |
+| POST | `/staff/attendance/clock-in` | `clockInAttendance` | 187 |
+| POST | `/staff/attendance/clock-out` | `clockOutAttendance` | 210 |
+| GET | `/staff/attendance/my?from=&to=` | `listMyAttendance` | 230 |
+
+Admin (portal) endpoints:
+
+| Method | Path | `StaffApiClient` method | Line |
+|--------|------|-------------------------|------|
+| GET | `/portal/shops` | `listPortalShops` | 250 |
+| GET | `/portal/staff` | `listPortalStaffAccounts` | 261 |
+| POST | `/portal/staff` | `createPortalStaffAccount` | 276 |
+| PATCH | `/portal/staff/:staffProfileId` | `updatePortalStaffAccount` | 289 |
+| POST | `/portal/staff/:staffProfileId/one-time-password` | `issuePortalStaffOneTimePassword` | 303 |
+| DELETE | `/portal/staff/:staffProfileId` | `deletePortalStaffAccount` | 311 |
+| GET | `/portal/sops/categories`, `/portal/recipes/categories` | `listPortalCategories` | 320 |
+| POST | `/portal/sops/categories`, `/portal/recipes/categories` | `createPortalCategory` | 342 |
+| GET | `/portal/sops`, `/portal/recipes` | `listPortalContent` | 364 |
+| GET | `/portal/sops/:id`, `/portal/recipes/:id` | `getPortalContent` | 384 |
+| POST | `/portal/sops`, `/portal/recipes` | `createPortalContent` | 399 |
+| PATCH | `/portal/sops/:id`, `/portal/recipes/:id` | `updatePortalContent` | 417 |
+| DELETE | `/portal/sops/:id`, `/portal/recipes/:id` | `archivePortalContent` | 446 |
+| POST | `/portal/sops/:id/publish` and `/unpublish` (same for `/portal/recipes/:id`) | `publishPortalContent`, `unpublishPortalContent` | 460 |
+
+Notes:
+
+- Staff content lists return only published items. Each item has its stable `publicId` under the `id`
+  key, which becomes `ContentItem.id`. The app reads `contentType` to tell recipe from SOP.
+- Clock in / clock out send `shopId` and, when captured, latitude, longitude, accuracy (metres) and the
+  capture time. The backend checks the location against the shop and decides the session times.
+- Creating a staff account returns a one-time password once. The app shows it in one dialog and never
+  stores it. Issuing a new one signs that person out on every device. Suspending needs a reason of 5 to
+  500 characters (`lib/core/api/admin_api_models.dart:169`). An admin's own account has no
+  Active / Suspended switch.
+- The app calls no `/staff/scheduling/*` routes; scheduling was removed in change-set 002.
+
+---
+
+## 5. PIN unlock
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Admin as Admin app
-    participant CF as assignMemberByEmail
-    participant Auth as Firebase Auth
-    participant FS as Firestore
+    participant U as Staff
+    participant A as App
+    participant S as Secure storage
 
-    Admin->>CF: {email, role}
-    CF->>Auth: verify caller has admin claim
-    CF->>FS: write shops/{shopId}/memberGrants/{emailKey}
-    opt user already exists
-        CF->>FS: write shops/{shopId}/members/{uid}
-        CF->>Auth: set custom claims {shopId, role, active}
-    end
-    CF-->>Admin: success
-```
-
-If the user registers later, `onAuthUserCreate` picks up the existing grant and
-activates the user.
-
----
-
-## 5. Local PIN unlock
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant U as User
-    participant A as Flutter app
-    participant Secure as Secure local storage
-    participant Auth as Firebase Auth
-
-    A->>U: First active login asks change default PIN 2222 or keep for now
-    U->>A: Set or keep personal PIN
-    A->>Secure: store salted PIN verifier for current uid/device
-    A->>A: Lock on manual lock, background >30s, or 15m inactivity
-    U->>A: Enter PIN
-    A->>Secure: verify PIN for current uid
-    A->>Auth: confirm Firebase session still exists
-    alt valid session and PIN
-        A->>U: Unlock app
-    else 5 failed PIN attempts
-        A->>U: Require email/password login
-    else signed out or expired
-        A->>U: Require email/password login
+    A->>A: Lock on start, on manual Lock, after 30 s in background, or after 15 min idle
+    U->>A: Enter 4-digit PIN
+    A->>S: Compare salted SHA-256 of the PIN for this user
+    alt match
+        A->>U: Unlock
+    else 5 wrong PINs
+        A->>A: Sign out and reset the count
+        A->>U: Login screen
     end
 ```
 
-The PIN is not a Firebase credential and does not grant server access by
-itself. Biometric unlock is outside v1 and may be added later as an optional
-shortcut after a personal PIN exists.
+- Code: `_AppGate` in `lib/app.dart`, `PinLockService` and `SecurePinCredentialStore` in
+  `lib/core/auth/`.
+- The PIN is per user and per device. The default is `2222` until the user changes it in Settings.
+  The PIN is always 4 digits.
+- The PIN only unlocks the screen. It is not a server credential and cannot renew a session.
+- The PIN lock can be turned off in Settings (`pinEnabled`).
+- `PrivacyScreenGuard` (`lib/core/security/privacy_screen_guard.dart`) covers the app content when the
+  app is not in front or the screen is being captured.
 
 ---
 
-## 6. Content write path
+## 6. Data kept on the device
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Admin as Admin app
-    participant Storage as Firebase Storage
-    participant FS as Firestore
-    participant Rules as Security Rules
-    participant Staff as Staff app
+| Data | Where |
+|------|-------|
+| Session cookie | cookie jar files in the app documents folder |
+| Signed-in user, shop list, active shop | `flutter_secure_storage` (`SecureSessionStore`) |
+| PIN check value, failed attempts | `flutter_secure_storage` (`SecurePinCredentialStore`) |
+| Favorites | SharedPreferences, per user and shop |
+| Settings (theme mode, colour, font size, language, PIN on/off) | SharedPreferences |
 
-    Admin->>Admin: Fill Recipe or SOP form and choose draft/published
-    opt image selected
-        Admin->>Storage: upload shops/{shopId}/items/{itemId}.jpg
-        Storage-->>Admin: imageUrl and imagePath
-    end
-    Admin->>FS: set shops/{shopId}/items/{itemId}
-    FS->>Rules: require role=admin and active
-    Rules-->>FS: allow
-    FS-->>Admin: ack
-    opt status is published
-        FS-->>Staff: listener update
-    end
-```
-
-`contentType` determines whether the UI reads the `recipe` or `sop` section.
-Staff listeners only receive published items. Admin listeners can include draft
-and published items
-
-Within those sections, `recipe.recipeType` and `sop.sopType` drive filtering,
-form behavior, and detail-screen layout. Staff listeners only receive
-published items. Admin listeners can include draft and published items.
+There is no local database and no offline copy of shop content.
 
 ---
 
-## 7. Firestore data tree
+## 7. Connectivity
 
-```mermaid
-flowchart TB
-    root["Firestore root"]
-    users["/users/{uid}"]
-    shops["/shops/{shopId}"]
-    members["/shops/{shopId}/members/{uid}"]
-    grants["/shops/{shopId}/memberGrants/{emailKey}"]
-    cats["/shops/{shopId}/categories/{categoryId}"]
-    items["/shops/{shopId}/items/{itemId}"]
-    favs["/shops/{shopId}/favorites/{uid}"]
-    cfg["/shops/{shopId}/appConfig/global"]
-
-    root --> users
-    root --> shops
-    shops --> members
-    shops --> grants
-    shops --> cats
-    shops --> items
-    shops --> favs
-    shops --> cfg
-```
-
-`items` stores both recipes and SOPs. This keeps favorites, search, and
-cross-category lists simple. Items use `status = draft | published`; deleted
-items are permanently removed.
-
----
-
-## 8. Security model
-
-Custom claims:
-
-```json
-{
-  "shopId": "main",
-  "role": "staff",
-  "accessStatus": "active"
-}
-```
-
-Required enforcement:
-
-- No auth: no access.
-- `role=none` or `accessStatus=pending`: own profile/no-access state only.
-- `staff active`: read categories/config, read published items, and write own
-  favorites.
-- `admin active`: manage content, categories, settings, and users.
-- Storage item images: read active members only, write admins only.
-
-The app may hide admin UI, but security rules and callable functions are the
-source of truth.
-
----
-
-## 9. Connectivity
-
-v1 does not support offline mode.
+There is no offline mode.
 
 ```mermaid
 flowchart LR
-    App["Flutter app"] --> Conn["Connectivity monitor"]
-    Conn --> Online["Online - normal Firebase reads/writes"]
-    Conn --> Offline["Offline - show no connection state"]
+    App["App start / refresh"] --> Probe["ConnectivityProbe (connectivity_plus)"]
+    Probe --> Online["Online - normal API calls"]
+    Probe --> Offline["Offline - offline screen"]
 ```
 
 When offline:
 
-- block login/register/access refresh
-- block writes
-- show no-connection state or blocking banner
-- do not promise cached content is current
-
----
-
-## 10. Environments
-
-```mermaid
-flowchart LR
-    Local["Local Flutter app"] --> Emulators["Firebase Emulator Suite"]
-    Staging["Staging build"] --> StagingFB["Firebase staging project"]
-    Prod["Production build"] --> ProdFB["Firebase production project"]
-```
-
-Use emulators for security-rules tests and access-flow tests.
-
----
-
-## 11. Open architecture questions
-
-- Should Google Sign-In be added, or is email/password enough?
-- Should the bootstrap admin email live in Cloud Function config instead of
-  client code before the first internal test?
+- sign-in and session refresh are blocked;
+- writes are blocked;
+- the app shows an offline screen or a clear error;
+- the app never claims cached content is current.
